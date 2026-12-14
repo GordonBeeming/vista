@@ -165,28 +165,47 @@ public final class ScreenshotStore: @unchecked Sendable {
     /// compared exactly — a real edit almost always changes size, so the
     /// slack on mtime doesn't mask genuine changes.
     public func isAlreadyIndexed(at url: URL, mtime: Date, size: Int64) throws -> Bool {
-        guard let existing = try fingerprint(for: url) else { return false }
-        guard existing.size == size else { return false }
-        let drift = abs(existing.mtime.timeIntervalSinceReferenceDate
-                      - mtime.timeIntervalSinceReferenceDate)
-        return drift <= Self.mtimeTolerance
+        try matchingIndexEntry(at: url, mtime: mtime, size: size) != nil
     }
 
     /// Returns the (mtime, size) we last indexed for this path, or nil if
-    /// unknown. Indexer uses this to skip unchanged files without reading
-    /// pixels.
+    /// unknown.
     public func fingerprint(for path: URL) throws -> (mtime: Date, size: Int64)? {
+        guard let entry = try indexEntry(at: path) else { return nil }
+        return (Date(timeIntervalSince1970: entry.mtime), entry.size)
+    }
+
+    struct IndexEntry {
+        let id: Int64
+        let mtime: TimeInterval
+        let size: Int64
+        let hasOCRResult: Bool
+    }
+
+    func matchingIndexEntry(at url: URL, mtime: Date, size: Int64) throws -> IndexEntry? {
+        guard let entry = try indexEntry(at: url), entry.size == size,
+              abs(entry.mtime - mtime.timeIntervalSince1970) <= Self.mtimeTolerance else {
+            return nil
+        }
+        return entry
+    }
+
+    private func indexEntry(at path: URL) throws -> IndexEntry? {
         try queue.sync {
             var stmt: OpaquePointer?
-            let sql = "SELECT mtime, size FROM screenshots WHERE path = ? LIMIT 1;"
+            let sql = "SELECT id, mtime, size, ocr_text IS NOT NULL FROM screenshots WHERE path = ? LIMIT 1;"
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw lastError() }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_text(stmt, 1, path.path, -1, Self.transient)
             let step = sqlite3_step(stmt)
-            guard step == SQLITE_ROW else { return nil }
-            let mtime = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0))
-            let size = sqlite3_column_int64(stmt, 1)
-            return (mtime, size)
+            if step == SQLITE_DONE { return nil }
+            guard step == SQLITE_ROW else { throw lastError() }
+            return IndexEntry(
+                id: sqlite3_column_int64(stmt, 0),
+                mtime: sqlite3_column_double(stmt, 1),
+                size: sqlite3_column_int64(stmt, 2),
+                hasOCRResult: sqlite3_column_int(stmt, 3) != 0
+            )
         }
     }
 
@@ -269,25 +288,45 @@ public final class ScreenshotStore: @unchecked Sendable {
         return sqlite3_column_int64(stmt, 0)
     }
 
-    public func delete(path: URL) throws {
+    @discardableResult
+    func completeOCR(_ text: String, id: Int64, mtime: TimeInterval, size: Int64) throws -> Bool {
+        // A scan or filesystem event may have replaced or deleted this version
+        // while Vision was running. A late result must only fill its original row.
+        try queue.sync {
+            try execWithBinds(
+                """
+                UPDATE screenshots SET ocr_text = ?
+                WHERE id = ? AND mtime = ? AND size = ? AND ocr_text IS NULL;
+                """,
+                binds: [.text(text), .int64(id), .double(mtime), .int64(size)]
+            )
+            return sqlite3_changes(db) > 0
+        }
+    }
+
+    @discardableResult
+    public func delete(path: URL) throws -> Bool {
         try queue.sync {
             // AFTER DELETE trigger keeps FTS in sync.
             try execWithBinds(
                 "DELETE FROM screenshots WHERE path = ?;",
                 binds: [.text(path.path)]
             )
+            return sqlite3_changes(db) > 0
         }
     }
 
     /// Storage Duration pruner. Removes unpinned rows whose captured_at
     /// predates `cutoff`. Pinned rows are never touched; neither are the
     /// underlying image files — we only drop the index entry.
-    public func deleteUnpinned(olderThan cutoff: Date) throws {
+    @discardableResult
+    public func deleteUnpinned(olderThan cutoff: Date) throws -> Bool {
         try queue.sync {
             try execWithBinds(
                 "DELETE FROM screenshots WHERE pinned = 0 AND captured_at < ?;",
                 binds: [.double(cutoff.timeIntervalSince1970)]
             )
+            return sqlite3_changes(db) > 0
         }
     }
 
@@ -369,7 +408,16 @@ public final class ScreenshotStore: @unchecked Sendable {
     /// is a straightforward translation; in Phase 2 we'll add ranking via
     /// FTS5's bm25() for better relevance ordering.
     public func search(_ query: Query, limit: Int = 200, after cursor: Cursor? = nil) throws -> [ScreenshotRecord] {
-        if query.isEmpty { return try recent(limit: limit, after: cursor) }
+        try search(query, limit: limit, after: cursor, through: nil)
+    }
+
+    /// Reloads matching rows at or above the oldest row already loaded in the panel.
+    public func search(_ query: Query, through cursor: Cursor) throws -> [ScreenshotRecord] {
+        try search(query, limit: Int.max, after: nil, through: cursor)
+    }
+
+    private func search(_ query: Query, limit: Int, after cursor: Cursor?, through boundary: Cursor?) throws -> [ScreenshotRecord] {
+        if query.isEmpty, boundary == nil { return try recent(limit: limit, after: cursor) }
 
         return try queue.sync {
             // Build WHERE incrementally. For FTS conditions we go through a
@@ -412,6 +460,12 @@ public final class ScreenshotStore: @unchecked Sendable {
                 binds.append(.double(cursor.capturedAt))
                 binds.append(.double(cursor.capturedAt))
                 binds.append(.int64(cursor.id))
+            }
+            if let boundary {
+                nonFTSClauses.append("(s.captured_at > ? OR (s.captured_at = ? AND s.id >= ?))")
+                binds.append(.double(boundary.capturedAt))
+                binds.append(.double(boundary.capturedAt))
+                binds.append(.int64(boundary.id))
             }
 
             var sql = "SELECT s.id, s.path, s.name, s.captured_at, s.mtime, s.size, s.width, s.height, s.ocr_text, s.pinned, s.pinned_at FROM screenshots s"

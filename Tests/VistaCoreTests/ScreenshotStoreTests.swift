@@ -45,6 +45,27 @@ final class ScreenshotStoreTests: XCTestCase {
         XCTAssertEqual(try store.recent()[0].ocrText, "second")
     }
 
+    func testOCRCompletionOnlyUpdatesTheMatchingFileVersion() throws {
+        let path = Self.sampleURL(name: "Edited.png")
+        let original = ScreenshotRecord(path: path, capturedAt: Date(), mtime: Date(), size: 1000)
+        let id = try store.upsert(original)
+        var edited = original
+        edited.mtime = original.mtime.addingTimeInterval(10)
+        try store.upsert(edited)
+
+        XCTAssertFalse(try store.completeOCR(
+            "superseded", id: id, mtime: original.mtime.timeIntervalSince1970, size: original.size
+        ))
+        let pending = try XCTUnwrap(store.recent().first)
+        XCTAssertNil(pending.ocrText)
+        XCTAssertTrue(try store.search(QueryParser.parse("text:superseded")).isEmpty)
+
+        XCTAssertTrue(try store.completeOCR(
+            "approved", id: id, mtime: edited.mtime.timeIntervalSince1970, size: edited.size
+        ))
+        XCTAssertEqual(try store.search(QueryParser.parse("text:approved")).map(\.id), [id])
+    }
+
     func testDeleteRemovesRowAndFTS() throws {
         let path = Self.sampleURL(name: "Gone.png")
         try store.upsert(Self.sampleRecord(path: path, text: "unique-token"))
@@ -92,6 +113,24 @@ final class ScreenshotStoreTests: XCTestCase {
         let results = try store.search(QueryParser.parse("text:chrome"))
         XCTAssertEqual(results.count, 1)
         XCTAssertEqual(results[0].name, "other.png")
+    }
+
+    func testSearchRefreshKeepsThePreviouslyLoadedBoundary() throws {
+        let capturedAt = Date(timeIntervalSince1970: 1_750_000_000)
+        let older = try store.upsert(Self.sampleRecord(
+            name: "Older.png", capturedAt: capturedAt, text: "invoice"
+        ))
+        let boundaryID = try store.upsert(Self.sampleRecord(
+            name: "Boundary.png", capturedAt: capturedAt, text: "invoice"
+        ))
+        let newer = try store.upsert(Self.sampleRecord(
+            name: "New.png", capturedAt: capturedAt.addingTimeInterval(10), text: "invoice"
+        ))
+        let boundary = ScreenshotStore.Cursor(capturedAt: capturedAt.timeIntervalSince1970, id: boundaryID)
+        let query = QueryParser.parse("text:invoice")
+
+        XCTAssertEqual(try store.search(query, through: boundary).map(\.id), [newer, boundaryID])
+        XCTAssertEqual(try store.search(query, after: boundary).map(\.id), [older])
     }
 
     func testDateRangeFilter() throws {

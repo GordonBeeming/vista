@@ -92,6 +92,11 @@ public final class PanelController {
         panel.show()
     }
 
+    func indexDidChange() {
+        guard panel?.isVisible == true else { return }
+        viewModel?.scheduleIndexRefresh()
+    }
+
     /// Hides the panel. The hide-time stamp is set by the FloatingPanel's
     /// `onHide` hook (see `ensurePanel`) — that runs for every dismissal
     /// path, including AppKit's `hidesOnDeactivate` auto-hide on focus

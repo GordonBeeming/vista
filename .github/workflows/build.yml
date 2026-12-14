@@ -29,7 +29,7 @@ jobs:
   # Build + Test — runs on every trigger
   # =============================================================================
   build-and-test:
-    runs-on: macos-14
+    runs-on: macos-15
     name: Build & Test
     steps:
       - name: Checkout repository
@@ -50,7 +50,7 @@ jobs:
   release:
     needs: build-and-test
     if: github.event_name == 'release'
-    runs-on: macos-14
+    runs-on: macos-15
     name: Sign, Notarise & Release
     permissions:
       contents: write
