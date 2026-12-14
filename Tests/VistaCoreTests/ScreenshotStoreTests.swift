@@ -115,6 +115,24 @@ final class ScreenshotStoreTests: XCTestCase {
         XCTAssertEqual(results[0].name, "other.png")
     }
 
+    func testSearchRefreshKeepsThePreviouslyLoadedBoundary() throws {
+        let capturedAt = Date(timeIntervalSince1970: 1_750_000_000)
+        let older = try store.upsert(Self.sampleRecord(
+            name: "Older.png", capturedAt: capturedAt, text: "invoice"
+        ))
+        let boundaryID = try store.upsert(Self.sampleRecord(
+            name: "Boundary.png", capturedAt: capturedAt, text: "invoice"
+        ))
+        let newer = try store.upsert(Self.sampleRecord(
+            name: "New.png", capturedAt: capturedAt.addingTimeInterval(10), text: "invoice"
+        ))
+        let boundary = ScreenshotStore.Cursor(capturedAt: capturedAt.timeIntervalSince1970, id: boundaryID)
+        let query = QueryParser.parse("text:invoice")
+
+        XCTAssertEqual(try store.search(query, through: boundary).map(\.id), [newer, boundaryID])
+        XCTAssertEqual(try store.search(query, after: boundary).map(\.id), [older])
+    }
+
     func testDateRangeFilter() throws {
         let jan = Date(timeIntervalSince1970: 1_704_067_200) // 2024-01-01
         let mar = Date(timeIntervalSince1970: 1_709_251_200) // 2024-03-01

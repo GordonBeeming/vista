@@ -304,25 +304,29 @@ public final class ScreenshotStore: @unchecked Sendable {
         }
     }
 
-    public func delete(path: URL) throws {
+    @discardableResult
+    public func delete(path: URL) throws -> Bool {
         try queue.sync {
             // AFTER DELETE trigger keeps FTS in sync.
             try execWithBinds(
                 "DELETE FROM screenshots WHERE path = ?;",
                 binds: [.text(path.path)]
             )
+            return sqlite3_changes(db) > 0
         }
     }
 
     /// Storage Duration pruner. Removes unpinned rows whose captured_at
     /// predates `cutoff`. Pinned rows are never touched; neither are the
     /// underlying image files — we only drop the index entry.
-    public func deleteUnpinned(olderThan cutoff: Date) throws {
+    @discardableResult
+    public func deleteUnpinned(olderThan cutoff: Date) throws -> Bool {
         try queue.sync {
             try execWithBinds(
                 "DELETE FROM screenshots WHERE pinned = 0 AND captured_at < ?;",
                 binds: [.double(cutoff.timeIntervalSince1970)]
             )
+            return sqlite3_changes(db) > 0
         }
     }
 
@@ -404,7 +408,16 @@ public final class ScreenshotStore: @unchecked Sendable {
     /// is a straightforward translation; in Phase 2 we'll add ranking via
     /// FTS5's bm25() for better relevance ordering.
     public func search(_ query: Query, limit: Int = 200, after cursor: Cursor? = nil) throws -> [ScreenshotRecord] {
-        if query.isEmpty { return try recent(limit: limit, after: cursor) }
+        try search(query, limit: limit, after: cursor, through: nil)
+    }
+
+    /// Reloads matching rows at or above the oldest row already loaded in the panel.
+    public func search(_ query: Query, through cursor: Cursor) throws -> [ScreenshotRecord] {
+        try search(query, limit: Int.max, after: nil, through: cursor)
+    }
+
+    private func search(_ query: Query, limit: Int, after cursor: Cursor?, through boundary: Cursor?) throws -> [ScreenshotRecord] {
+        if query.isEmpty, boundary == nil { return try recent(limit: limit, after: cursor) }
 
         return try queue.sync {
             // Build WHERE incrementally. For FTS conditions we go through a
@@ -447,6 +460,12 @@ public final class ScreenshotStore: @unchecked Sendable {
                 binds.append(.double(cursor.capturedAt))
                 binds.append(.double(cursor.capturedAt))
                 binds.append(.int64(cursor.id))
+            }
+            if let boundary {
+                nonFTSClauses.append("(s.captured_at > ? OR (s.captured_at = ? AND s.id >= ?))")
+                binds.append(.double(boundary.capturedAt))
+                binds.append(.double(boundary.capturedAt))
+                binds.append(.int64(boundary.id))
             }
 
             var sql = "SELECT s.id, s.path, s.name, s.captured_at, s.mtime, s.size, s.width, s.height, s.ocr_text, s.pinned, s.pinned_at FROM screenshots s"

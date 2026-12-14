@@ -118,31 +118,43 @@ public final class SearchViewModel {
         queryGeneration &+= 1
         let generation = queryGeneration
         let query = QueryParser.parse(text)
-        let limit = preservingSelection ? max(pageSize, results.count) : pageSize
+        let oldestLoaded = preservingSelection ? results.last : nil
         lastRequestedQuery = text
         isQueryRunning = true
         isLoadingMore = false
-        Task { [weak self, store] in
+        Task { [weak self, store, pageSize] in
             do {
                 // Run the read off the main actor: `store`'s serial queue is
                 // shared with the indexer's writes, so a synchronous search on
                 // the main thread can stall the UI behind a write batch — and
                 // this now runs on every panel show, not just on keystrokes.
-                let page = try await Task.detached(priority: .userInitiated) {
-                    try store.search(query, limit: limit)
+                let (page, hasMore) = try await Task.detached(priority: .userInitiated) {
+                    guard let oldestLoaded else {
+                        let page = try store.search(query, limit: pageSize + 1)
+                        return (Array(page.prefix(pageSize)), page.count > pageSize)
+                    }
+                    // The old cursor bounds the loaded range even when new
+                    // screenshots sort above it and shift every row down.
+                    let boundary = ScreenshotStore.Cursor(
+                        capturedAt: oldestLoaded.capturedAt.timeIntervalSince1970, id: oldestLoaded.id
+                    )
+                    let loadedRange = try store.search(query, through: boundary)
+                    let remaining = max(0, pageSize - loadedRange.count)
+                    let next = try store.search(query, limit: remaining + 1, after: boundary)
+                    let loadedIDs = Set(loadedRange.map(\.id))
+                    let additionalRows = next.prefix(remaining).filter { !loadedIDs.contains($0.id) }
+                    return (loadedRange + additionalRows, next.count > remaining)
                 }.value
                 guard let self, generation == self.queryGeneration else { return }
                 let selectedID = self.selectedRecord?.id
+                let wasEmpty = self.results.isEmpty
                 self.results = page
-                if preservingSelection {
-                    let retainedIndex = page.firstIndex { $0.id == selectedID }
-                    self.selectedIndex = retainedIndex ?? min(self.selectedIndex, max(0, page.count - 1))
+                if preservingSelection, !wasEmpty {
+                    self.selectedIndex = page.firstIndex { $0.id == selectedID } ?? -1
                 } else {
                     self.selectedIndex = 0
                 }
-                // A full page means there may be more behind it; a short page
-                // (or empty) means we've hit the end of the index.
-                self.canLoadMore = page.count == limit
+                self.canLoadMore = hasMore
                 self.isQueryRunning = false
             } catch {
                 guard let self, generation == self.queryGeneration else { return }

@@ -215,13 +215,10 @@ struct PanelContentView: View {
                             .onTapGesture(count: 1) {
                                 model.selectedIndex = index
                             }
-                            // Infinite scroll: when the trailing cell scrolls
-                            // into view, page in the next batch. LazyVGrid only
-                            // realizes (and fires onAppear for) cells near the
-                            // viewport, so this fires once the user nears the
-                            // bottom of what's loaded.
-                            .onAppear {
-                                if record.id == model.results.last?.id {
+                            // LazyVGrid starts the task near the viewport and
+                            // restarts it if a mounted cell becomes the tail.
+                            .task(id: model.canLoadMore && record.id == model.results.last?.id) {
+                                if model.canLoadMore, record.id == model.results.last?.id {
                                     model.loadMore()
                                 }
                             }
@@ -233,9 +230,8 @@ struct PanelContentView: View {
                 // border off-screen. `anchor: nil` is a bring-into-view —
                 // cells already visible don't move, so stepping within a
                 // row doesn't jitter the scroll.
-                .onChange(of: model.selectedIndex) { _, newIndex in
-                    guard model.results.indices.contains(newIndex) else { return }
-                    let targetID = model.results[newIndex].id
+                .onChange(of: model.selectedRecord?.id) { _, targetID in
+                    guard let targetID else { return }
                     withAnimation(.easeInOut(duration: 0.15)) {
                         scrollProxy.scrollTo(targetID, anchor: nil)
                     }
@@ -506,7 +502,7 @@ private struct ResultCell: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .task(id: "\(record.id)-\(thumbSize.rawValue)") {
+        .task(id: "\(record.id)-\(record.mtime.timeIntervalSince1970)-\(record.size)-\(thumbSize.rawValue)") {
             // Load in a detached task so scroll-past doesn't block on
             // thumbnail generation. Re-fires when thumbSize changes so the
             // preview-size slider takes effect without a reload.
@@ -518,6 +514,7 @@ private struct ResultCell: View {
                     sourceSize: record.size
                 )
             }.value
+            guard !Task.isCancelled else { return }
             self.image = loaded
         }
     }
@@ -565,7 +562,7 @@ private struct PreviewOverlay: View {
         // even after cancellation — without the isCancelled check below,
         // a slow load from the previous record can land after a faster
         // load for the new one and briefly show the wrong screenshot.
-        .task(id: record.id) {
+        .task(id: "\(record.id)-\(record.mtime.timeIntervalSince1970)-\(record.size)") {
             let loaded = await Task.detached(priority: .userInitiated) { [record] in
                 try? thumbnails.thumbnail(
                     for: record.path,

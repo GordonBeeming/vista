@@ -197,7 +197,9 @@ public actor Indexer {
     /// preferences change or periodically while the app runs.
     public func prune(olderThan cutoff: Date) async {
         do {
-            try store.deleteUnpinned(olderThan: cutoff)
+            if try store.deleteUnpinned(olderThan: cutoff) {
+                indexChangeContinuation.yield()
+            }
             await emitWatchingProgress()
         } catch {
             NSLog("vista: prune failed: \(error)")
@@ -282,7 +284,7 @@ public actor Indexer {
         // fileExists confirms they're really gone (iCloud placeholders report
         // present, so they survive).
         for stale in reconcile.deleteMissing where !fm.fileExists(atPath: stale) {
-            try? store.delete(path: URL(fileURLWithPath: stale))
+            deleteIndexedScreenshot(at: URL(fileURLWithPath: stale))
         }
         // Orphans belong to folders no longer watched — their files still
         // exist on disk, so the fileExists guard would wrongly keep them.
@@ -290,7 +292,7 @@ public actor Indexer {
         // the watched-root set is trustworthy, so a failed-to-load folder list
         // can't turn every row into an "orphan" and wipe the index.
         for orphan in reconcile.deleteOrphans {
-            try? store.delete(path: URL(fileURLWithPath: orphan))
+            deleteIndexedScreenshot(at: URL(fileURLWithPath: orphan))
         }
         // Emit access state every scan (empty when fine) so the UI can latch
         // it as sticky state — see `accessUpdates`.
@@ -358,8 +360,7 @@ public actor Indexer {
             pendingPaths.append(url)
             scheduleWork()
         case .removed(let url):
-            try? store.delete(path: url)
-            indexChangeContinuation.yield()
+            deleteIndexedScreenshot(at: url)
             await emitWatchingProgress()
         }
     }
@@ -401,7 +402,7 @@ public actor Indexer {
     private func indexFile(_ url: URL) async throws {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else {
-            try? store.delete(path: url)
+            deleteIndexedScreenshot(at: url)
             return
         }
 
@@ -440,6 +441,16 @@ public actor Indexer {
         }
         if try store.completeOCR(text, id: id, mtime: entry?.mtime ?? mtime.timeIntervalSince1970, size: size) {
             indexChangeContinuation.yield()
+        }
+    }
+
+    private func deleteIndexedScreenshot(at url: URL) {
+        do {
+            if try store.delete(path: url) {
+                indexChangeContinuation.yield()
+            }
+        } catch {
+            VistaLog.log("Could not remove \(url.lastPathComponent) from the index: \(error)")
         }
     }
 
