@@ -677,12 +677,9 @@ private struct PreviewOverlay: View {
                 }
             }
         } else {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text("OCR still running…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+            Text("Screenshot text is unavailable")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 

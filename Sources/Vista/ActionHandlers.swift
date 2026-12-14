@@ -76,8 +76,9 @@ public final class ActionHandlers {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(record.path.path, forType: .string)
         case .copyOCRText:
+            guard let text = record.ocrText, !text.isEmpty else { return }
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(record.ocrText ?? "", forType: .string)
+            NSPasteboard.general.setString(text, forType: .string)
         case .togglePin:
             try? store.setPinned(id: record.id, pinned: !record.pinned)
         case .moveToTrash:

@@ -93,7 +93,7 @@ final class OCRRecognizerTests: XCTestCase {
     /// Draws black text on a white background. Large font so Vision has
     /// plenty of pixels to work with — OCR is accurate enough that even
     /// the fast level handles this reliably.
-    private static func renderText(_ text: String, size: CGSize) throws -> CGImage {
+    static func renderText(_ text: String, size: CGSize) throws -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = CGContext(
             data: nil,

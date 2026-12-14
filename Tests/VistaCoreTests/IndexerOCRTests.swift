@@ -26,11 +26,7 @@ final class IndexerOCRTests: XCTestCase {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         let image = try XCTUnwrap(context.makeImage())
-        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
-            screenshot as CFURL, UTType.png.identifier as CFString, 1, nil
-        ))
-        CGImageDestinationAddImage(destination, image, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        try writePNG(image, to: screenshot)
 
         do {
             _ = try await recognizer.recognize(at: screenshot)
@@ -53,5 +49,24 @@ final class IndexerOCRTests: XCTestCase {
         let retried = try XCTUnwrap(store.recent().first)
         XCTAssertEqual(retried.id, indexed.id)
         XCTAssertEqual(retried.ocrText, "")
+
+        let recognizable = screenshots.appendingPathComponent("searchable.png")
+        let recognizableImage = try OCRRecognizerTests.renderText(
+            "vista invoice 2024", size: CGSize(width: 800, height: 160)
+        )
+        try writePNG(recognizableImage, to: recognizable)
+        await indexer.setOCRRecognizer(OCRRecognizer(level: .accurate))
+        await indexer.rescanAll()
+
+        let textMatches = try store.search(QueryParser.parse("text:invoice"))
+        XCTAssertEqual(textMatches.map(\.path.path), [recognizable.path])
+    }
+
+    private func writePNG(_ image: CGImage, to url: URL) throws {
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
+            url as CFURL, UTType.png.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
     }
 }
