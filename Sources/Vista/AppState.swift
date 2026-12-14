@@ -94,6 +94,12 @@ final class AppState {
                 }
             }
 
+            Task { [weak self] in
+                for await _ in indexer.indexChanges {
+                    self?.panelController?.indexDidChange()
+                }
+            }
+
             // Access-blocked stream → sticky observable property. Kept off the
             // progress stream so later `.indexing`/`.watching` events can't
             // clear the "grant access" CTA before it's seen.

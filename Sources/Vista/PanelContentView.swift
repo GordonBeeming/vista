@@ -457,7 +457,9 @@ struct PanelContentView: View {
 
     private func runPrimary() {
         guard let record = model.selectedRecord else { return }
-        actions.run(preferences.primaryAction.rowAction, on: record)
+        let action = preferences.primaryAction.rowAction
+        if action == .copyOCRText, record.ocrText == nil { return }
+        actions.run(action, on: record)
         dismiss()
     }
 }

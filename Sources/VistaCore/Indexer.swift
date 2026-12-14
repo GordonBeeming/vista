@@ -81,6 +81,11 @@ public actor Indexer {
     private var accessContinuation: AsyncStream<[URL]>.Continuation?
     public nonisolated let accessUpdates: AsyncStream<[URL]>
 
+    // Consumers reload from the store, so a pending notification already
+    // covers every write that arrives before it is delivered.
+    private let indexChangeContinuation: AsyncStream<Void>.Continuation
+    public nonisolated let indexChanges: AsyncStream<Void>
+
     public init(store: ScreenshotStore, ocr: OCRRecognizer, watchedFolders: [URL]) {
         self.store = store
         self.ocr = ocr
@@ -93,6 +98,10 @@ public actor Indexer {
         var cont: AsyncStream<Progress>.Continuation!
         self.progressUpdates = AsyncStream { cont = $0 }
         self.progressContinuation = cont
+
+        let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        self.indexChanges = changes.stream
+        self.indexChangeContinuation = changes.continuation
     }
 
     // MARK: - Public API
@@ -134,6 +143,7 @@ public actor Indexer {
         maintenanceTask?.cancel()
         progressContinuation?.finish()
         accessContinuation?.finish()
+        indexChangeContinuation.finish()
     }
 
     /// Self-heal tick: re-arm the FSEvents stream (recovers a stream that
@@ -349,6 +359,7 @@ public actor Indexer {
             scheduleWork()
         case .removed(let url):
             try? store.delete(path: url)
+            indexChangeContinuation.yield()
             await emitWatchingProgress()
         }
     }
@@ -395,6 +406,7 @@ public actor Indexer {
         }
 
         let attrs = try fm.attributesOfItem(atPath: url.path)
+        guard (attrs[.type] as? FileAttributeType) == .typeRegular else { return }
         let mtime = (attrs[.modificationDate] as? Date) ?? Date()
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let created = (attrs[.creationDate] as? Date) ?? mtime
@@ -415,6 +427,7 @@ public actor Indexer {
                 size: size,
                 ocrText: ocr.level == .off ? "" : nil
             ))
+            indexChangeContinuation.yield()
             if ocr.level == .off { return }
         }
 
@@ -425,7 +438,9 @@ public actor Indexer {
             VistaLog.log("OCR failed for \(url.lastPathComponent): \(error)")
             return
         }
-        try store.completeOCR(text, id: id, mtime: entry?.mtime ?? mtime.timeIntervalSince1970, size: size)
+        if try store.completeOCR(text, id: id, mtime: entry?.mtime ?? mtime.timeIntervalSince1970, size: size) {
+            indexChangeContinuation.yield()
+        }
     }
 
     // MARK: - Reconcile

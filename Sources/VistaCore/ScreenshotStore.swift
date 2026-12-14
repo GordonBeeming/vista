@@ -288,7 +288,8 @@ public final class ScreenshotStore: @unchecked Sendable {
         return sqlite3_column_int64(stmt, 0)
     }
 
-    func completeOCR(_ text: String, id: Int64, mtime: TimeInterval, size: Int64) throws {
+    @discardableResult
+    func completeOCR(_ text: String, id: Int64, mtime: TimeInterval, size: Int64) throws -> Bool {
         // A scan or filesystem event may have replaced or deleted this version
         // while Vision was running. A late result must only fill its original row.
         try queue.sync {
@@ -299,6 +300,7 @@ public final class ScreenshotStore: @unchecked Sendable {
                 """,
                 binds: [.text(text), .int64(id), .double(mtime), .int64(size)]
             )
+            return sqlite3_changes(db) > 0
         }
     }
 

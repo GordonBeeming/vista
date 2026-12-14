@@ -53,12 +53,16 @@ final class ScreenshotStoreTests: XCTestCase {
         edited.mtime = original.mtime.addingTimeInterval(10)
         try store.upsert(edited)
 
-        try store.completeOCR("superseded", id: id, mtime: original.mtime.timeIntervalSince1970, size: original.size)
+        XCTAssertFalse(try store.completeOCR(
+            "superseded", id: id, mtime: original.mtime.timeIntervalSince1970, size: original.size
+        ))
         let pending = try XCTUnwrap(store.recent().first)
         XCTAssertNil(pending.ocrText)
         XCTAssertTrue(try store.search(QueryParser.parse("text:superseded")).isEmpty)
 
-        try store.completeOCR("approved", id: id, mtime: edited.mtime.timeIntervalSince1970, size: edited.size)
+        XCTAssertTrue(try store.completeOCR(
+            "approved", id: id, mtime: edited.mtime.timeIntervalSince1970, size: edited.size
+        ))
         XCTAssertEqual(try store.search(QueryParser.parse("text:approved")).map(\.id), [id])
     }
 

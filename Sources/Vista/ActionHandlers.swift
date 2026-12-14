@@ -76,7 +76,7 @@ public final class ActionHandlers {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(record.path.path, forType: .string)
         case .copyOCRText:
-            guard let text = record.ocrText, !text.isEmpty else { return }
+            guard let text = record.ocrText else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         case .togglePin:
