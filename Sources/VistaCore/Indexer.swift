@@ -20,8 +20,8 @@ public actor Indexer {
         /// via the mtime+size fingerprint. Fast; there's no meaningful
         /// progress signal other than "scanning N folders".
         case enumerating(folders: Int)
-        /// OCR queue. `done` / `total` is new files (files we actually
-        /// need to read + OCR), not all files on disk. A relaunch with
+        /// Indexing queue. `done` / `total` tracks new or changed files
+        /// and files awaiting an OCR retry. A relaunch with
         /// a fresh DB might show total=4762; the next relaunch with the
         /// DB populated typically shows total=0 → we skip straight to
         /// `.watching`. `indexed` is the live total row count so the UI
@@ -289,8 +289,9 @@ public actor Indexer {
         }
         accessContinuation?.yield(reconcile.blockedRoots.map { URL(fileURLWithPath: $0) })
 
-        // --- Phase 3: fingerprint-filter. Anything whose (mtime, size)
-        // matches the DB entry is already indexed; skip without OCR.
+        // --- Phase 3: skip unchanged files with a completed OCR result.
+        // Rows with no OCR result are already searchable by name and can
+        // retry text recognition when a later scan finds them.
         // This is the "resume" path — on a relaunch with a populated DB,
         // nearly every file lands here and the expensive Phase 4 queue
         // ends up empty.
@@ -301,17 +302,15 @@ public actor Indexer {
             let attrs = try? fm.attributesOfItem(atPath: url.path)
             let mtime = (attrs?[.modificationDate] as? Date) ?? Date()
             let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-            if (try? store.isAlreadyIndexed(at: url, mtime: mtime, size: size)) == true {
+            if try store.matchingIndexEntry(at: url, mtime: mtime, size: size)?.hasOCRResult == true {
                 continue
             }
             toIndex.append(url)
         }
 
-        VistaLog.log("\(discovered.count - toIndex.count) already indexed, \(toIndex.count) new file(s) to OCR")
+        VistaLog.log("\(discovered.count - toIndex.count) fully indexed, \(toIndex.count) file(s) to process")
 
-        // --- Phase 4: OCR + upsert the genuinely-new files. Progress
-        // reported against this shorter list so the counter reflects
-        // actual work, not fingerprint-check flybys.
+        // --- Phase 4: index new or changed files and retry unfinished OCR.
         let total = toIndex.count
         progressContinuation?.yield(.indexing(done: 0, total: total, indexed: (try? store.count()) ?? 0))
 
@@ -400,22 +399,33 @@ public actor Indexer {
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let created = (attrs[.creationDate] as? Date) ?? mtime
 
-        // Skip unchanged files — the fingerprint check saves us an expensive
-        // OCR pass for every file on every relaunch.
-        if try store.isAlreadyIndexed(at: url, mtime: mtime, size: size) {
-            return
+        let entry = try store.matchingIndexEntry(at: url, mtime: mtime, size: size)
+        if entry?.hasOCRResult == true { return }
+
+        // Save the screenshot before calling Vision so slow or failed OCR
+        // cannot hide the image or prevent filename search.
+        let id: Int64
+        if let entry {
+            id = entry.id
+        } else {
+            id = try store.upsert(ScreenshotRecord(
+                path: url,
+                capturedAt: created,
+                mtime: mtime,
+                size: size,
+                ocrText: ocr.level == .off ? "" : nil
+            ))
+            if ocr.level == .off { return }
         }
 
-        let text = try await ocr.recognize(at: url)
-
-        let record = ScreenshotRecord(
-            path: url,
-            capturedAt: created,
-            mtime: mtime,
-            size: size,
-            ocrText: text
-        )
-        try store.upsert(record)
+        let text: String
+        do {
+            text = try await ocr.recognize(at: url)
+        } catch {
+            VistaLog.log("OCR failed for \(url.lastPathComponent): \(error)")
+            return
+        }
+        try store.completeOCR(text, id: id, mtime: entry?.mtime ?? mtime.timeIntervalSince1970, size: size)
     }
 
     // MARK: - Reconcile

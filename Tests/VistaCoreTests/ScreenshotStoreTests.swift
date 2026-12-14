@@ -45,6 +45,23 @@ final class ScreenshotStoreTests: XCTestCase {
         XCTAssertEqual(try store.recent()[0].ocrText, "second")
     }
 
+    func testOCRCompletionOnlyUpdatesTheMatchingFileVersion() throws {
+        let path = Self.sampleURL(name: "Edited.png")
+        let original = ScreenshotRecord(path: path, capturedAt: Date(), mtime: Date(), size: 1000)
+        let id = try store.upsert(original)
+        var edited = original
+        edited.mtime = original.mtime.addingTimeInterval(10)
+        try store.upsert(edited)
+
+        try store.completeOCR("superseded", id: id, mtime: original.mtime.timeIntervalSince1970, size: original.size)
+        let pending = try XCTUnwrap(store.recent().first)
+        XCTAssertNil(pending.ocrText)
+        XCTAssertTrue(try store.search(QueryParser.parse("text:superseded")).isEmpty)
+
+        try store.completeOCR("approved", id: id, mtime: edited.mtime.timeIntervalSince1970, size: edited.size)
+        XCTAssertEqual(try store.search(QueryParser.parse("text:approved")).map(\.id), [id])
+    }
+
     func testDeleteRemovesRowAndFTS() throws {
         let path = Self.sampleURL(name: "Gone.png")
         try store.upsert(Self.sampleRecord(path: path, text: "unique-token"))
