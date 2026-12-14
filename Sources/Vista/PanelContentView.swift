@@ -217,8 +217,8 @@ struct PanelContentView: View {
                             }
                             // LazyVGrid starts the task near the viewport and
                             // restarts it if a mounted cell becomes the tail.
-                            .task(id: model.canLoadMore && record.id == model.results.last?.id) {
-                                if model.canLoadMore, record.id == model.results.last?.id {
+                            .task(id: model.canRequestMore && record.id == model.results.last?.id) {
+                                if model.canRequestMore, record.id == model.results.last?.id {
                                     model.loadMore()
                                 }
                             }

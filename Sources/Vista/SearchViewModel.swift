@@ -33,6 +33,8 @@ public final class SearchViewModel {
     /// end of the index and further `loadMore()` calls are no-ops.
     public private(set) var canLoadMore: Bool = true
 
+    var canRequestMore: Bool { canLoadMore && !isQueryRunning }
+
     /// Rows fetched per page. The grid pages in more as the user scrolls
     /// rather than loading the whole index up front.
     private let pageSize = 200
@@ -178,7 +180,7 @@ public final class SearchViewModel {
     /// jank exactly when paging fires. We hop to a detached task for the read
     /// and only touch `results` back on the main actor.
     public func loadMore() {
-        guard canLoadMore, !isQueryRunning, !isLoadingMore, let last = results.last else { return }
+        guard canRequestMore, !isLoadingMore, let last = results.last else { return }
         isLoadingMore = true
         let query = QueryParser.parse(lastRequestedQuery)
         let generation = queryGeneration
